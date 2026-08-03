@@ -1,19 +1,20 @@
 ﻿using BepInEx;
 using Comfort.Common;
 using EFT;
-using System.Collections.Generic;
-using System;
-using UnityEngine;
-using System.Reflection;
 using HarmonyLib;
+using JsonType;
 using Newtonsoft.Json;
 using SPT.Common.Http;
 using SPT.Common.Utils;
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
 
 namespace DrakiaXYZ.NoCheese
 {
-    [BepInPlugin("xyz.drakia.nocheese", "DrakiaXYZ-NoCheese", "1.0.1")]
-    [BepInDependency("com.SPT.core", "3.11.0")]
+    [BepInPlugin("xyz.drakia.nocheese", "DrakiaXYZ-NoCheese", "3.0.0")]
+    [BepInDependency("com.SPT.core", "4.1.0")]
     public class NoCheesePlugin : BaseUnityPlugin
     {
         private static FieldInfo _raidSettingsField;
@@ -21,8 +22,8 @@ namespace DrakiaXYZ.NoCheese
 
         public void Awake()
         {
-            _raidSettingsField = AccessTools.Field(typeof(LocalGame).BaseType, "localRaidSettings_0");
-            _dateTimeField = AccessTools.Field(typeof(LocalGame).BaseType, "dateTime_0");
+            _raidSettingsField = AccessTools.Field(typeof(LocalGame).BaseType, "_raidSettings");
+            _dateTimeField = AccessTools.Field(typeof(LocalGame).BaseType, "SessionStartTime");
 
             Application.quitting += Quit;
         }
@@ -42,23 +43,19 @@ namespace DrakiaXYZ.NoCheese
             }
 
             // Store the player's profile before we do anything, otherwise their armband goes away for some reason
-            var profile = game.Profile_0;
-            var resultProfile = (new GClass1998(profile, GClass2007.Instance)).ToUnparsedData(Array.Empty<JsonConverter>());
+            var profile = game.Profile;
+            var resultProfile = (new ProfileDescriptor(profile, FullySearchedSearchController.Instance)).ToUnparsedData(Array.Empty<JsonConverter>());
 
             // Then kill the player, this is necessary to get insurance stuff working, might sync with Fika?
-            game.GameWorld_0.MainPlayer.ActiveHealthController.Kill(EDamageType.Existence);
-
-            // Note for future me:
-            // Look at the `BaseLocalGame` method that calls `LocalRaidEnded`, as well as `LocalRaidEnded` itself for
-            // what classes are used below
+            game.GameWorld.MainPlayer.ActiveHealthController.Kill(EDamageType.Existence);
 
             var raidSettings = _raidSettingsField.GetValue(game) as LocalRaidSettings;
-            var lostInsuredItems = game.method_12();
-            var transferItems = game.method_13();
-            var duration = EFTDateTimeClass.Now - (DateTime)_dateTimeField.GetValue(game);
+            var lostInsuredItems = game.GetLostInsuredItems();
+            var transferItems = game.GetTransferItems();
+            var duration = DateTimeExtensions.Now - (DateTime)_dateTimeField.GetValue(game);
 
             // Tell the server we left
-            GClass1959 results = new GClass1959
+            SessionResult results = new SessionResult
             {
                 profile = resultProfile,
                 result = ExitStatus.Left,
@@ -71,7 +68,7 @@ namespace DrakiaXYZ.NoCheese
                 ProfileId = profile.Id
             };
 
-            var data = new Class77<string, GClass1959, GClass1319[], Dictionary<string, GClass1319[]>, GClass1961>(raidSettings.serverId, results, lostInsuredItems, transferItems, null);
+            var data = new MatchEndRequestParams<string, SessionResult, FlatItem[], Dictionary<string, FlatItem[]>, LocationTransit>(raidSettings.serverId, results, lostInsuredItems, transferItems, null);
 
             RequestHandler.PostJson("/client/match/local/end", Json.Serialize(data));
         }
