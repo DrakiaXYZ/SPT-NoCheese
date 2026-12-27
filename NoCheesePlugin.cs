@@ -1,31 +1,30 @@
 ﻿using BepInEx;
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
 using Comfort.Common;
 using EFT;
-using HarmonyLib;
-using JsonType;
 using Newtonsoft.Json;
-using SPT.Common.Http;
-using SPT.Common.Utils;
+using SPTushonka.Common.Http;
+using SPTushonka.Reflection.Il2Cpp;
 using System;
-using System.Collections.Generic;
-using System.Reflection;
 using UnityEngine;
 
 namespace DrakiaXYZ.NoCheese
 {
-    [BepInPlugin("xyz.drakia.nocheese", "DrakiaXYZ-NoCheese", "3.0.0")]
-    [BepInDependency("com.SPT.core", "4.1.0")]
-    public class NoCheesePlugin : BaseUnityPlugin
+    [BepInPlugin("xyz.drakia.nocheese", "DrakiaXYZ-NoCheese", "3.1.0")]
+    [BepInDependency("com.sptushonka.core", "~5.0.0")]
+    public class NoCheesePlugin : BasePlugin
     {
-        private static FieldInfo _raidSettingsField;
-        private static FieldInfo _dateTimeField;
+        // The server completes the tutorial on any raid end for this location, no matter the exit status
+        private const string TutorialServerIdPrefix = "sandbox_start.";
 
-        public void Awake()
+        internal static ManualLogSource LogSource { get; private set; }
+
+        public override void Load()
         {
-            _raidSettingsField = AccessTools.Field(typeof(LocalGame).BaseType, "_raidSettings");
-            _dateTimeField = AccessTools.Field(typeof(LocalGame).BaseType, "SessionStartTime");
+            LogSource = Log;
 
-            Application.quitting += Quit;
+            Application.quitting += new Action(Quit);
         }
 
         private static void Quit()
@@ -36,23 +35,32 @@ namespace DrakiaXYZ.NoCheese
                 return;
             }
 
-            BaseLocalGame<EftGamePlayerOwner> game = Singleton<AbstractGame>.Instance as BaseLocalGame<EftGamePlayerOwner>;
+            // Has to be TryCast, `as` doesn't work on generic game classes
+            var game = Singleton<AbstractGame>.Instance.TryCast<BaseLocalGame<EftGamePlayerOwner>>();
             if (game == null)
             {
                 return;
             }
 
+            // Quitting the tutorial shouldn't count as finishing it
+            var serverId = game._raidSettings.serverId;
+            if (serverId.StartsWith(TutorialServerIdPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                LogSource.LogInfo("Quit during the tutorial, not ending the raid");
+                return;
+            }
+
             // Store the player's profile before we do anything, otherwise their armband goes away for some reason
             var profile = game.Profile;
-            var resultProfile = (new ProfileDescriptor(profile, FullySearchedSearchController.Instance)).ToUnparsedData(Array.Empty<JsonConverter>());
+            var descriptor = new ProfileDescriptor(profile, FullySearchedSearchController.Instance.Cast<ISearchController>());
+            var resultProfile = JsonExtensions.ToUnparsedData(descriptor, EftJsonConverters.Converters);
 
             // Then kill the player, this is necessary to get insurance stuff working, might sync with Fika?
             game.GameWorld.MainPlayer.ActiveHealthController.Kill(EDamageType.Existence);
 
-            var raidSettings = _raidSettingsField.GetValue(game) as LocalRaidSettings;
             var lostInsuredItems = game.GetLostInsuredItems();
             var transferItems = game.GetTransferItems();
-            var duration = DateTimeExtensions.Now - (DateTime)_dateTimeField.GetValue(game);
+            var duration = DateTimeExtensions.Now.ToManaged() - game.SessionStartTime.ToManaged();
 
             // Tell the server we left
             SessionResult results = new SessionResult
@@ -68,9 +76,20 @@ namespace DrakiaXYZ.NoCheese
                 ProfileId = profile.Id
             };
 
-            var data = new MatchEndRequestParams<string, SessionResult, FlatItem[], Dictionary<string, FlatItem[]>, LocationTransit>(raidSettings.serverId, results, lostInsuredItems, transferItems, null);
+            // The game builds this request from an anonymous type, whose name changes between builds, so put it together by hand
+            var data = "{\"serverId\":" + System.Text.Json.JsonSerializer.Serialize(serverId)
+                + ",\"results\":" + ToJson(results)
+                + ",\"lostInsuredItems\":" + ToJson(lostInsuredItems.Cast<Il2CppSystem.Object>())
+                + ",\"transferItems\":" + ToJson(transferItems)
+                + ",\"locationTransit\":null}";
 
-            RequestHandler.PostJson("/client/match/local/end", Json.Serialize(data));
+            RequestHandler.PostJson("/client/match/local/end", data);
+        }
+
+        // Same converters the game uses for its own requests
+        private static string ToJson(Il2CppSystem.Object value)
+        {
+            return JsonConvert.SerializeObject(value, EftJsonConverters.Converters);
         }
     }
 }
